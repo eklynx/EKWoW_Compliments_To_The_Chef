@@ -1,0 +1,58 @@
+# Spec: docs/SPEC-release-automation.md (REQ-IF-*). Only edits "## Interface:" then dispatches Release.
+name: Update TOC Interface Version
+
+on:
+  workflow_dispatch:
+    inputs:
+      interface_version:
+        description: "New ## Interface number (e.g. 120105)"
+        type: string
+        required: true
+      bump:
+        description: "Version bump passed to the Release workflow"
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      prerelease:
+        description: "Pass-through: mark the triggered release as a pre-release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  update-interface:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set interface version
+        env:
+          INTERFACE: ${{ inputs.interface_version }}
+        run: bash scripts/set-interface.sh "$INTERFACE"
+
+      - name: Commit and push (if changed)
+        env:
+          INTERFACE: ${{ inputs.interface_version }}
+        run: |
+          if git diff --quiet -- ./*.toc; then
+            echo "Interface already $INTERFACE; nothing to commit."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -- ./*.toc
+            git commit -m "Update interface version to $INTERFACE"
+            git push origin HEAD:main
+          fi
+
+      - name: Dispatch Release workflow
+        env:
+          BUMP: ${{ inputs.bump }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: gh workflow run release.yml --ref main -f bump="$BUMP" -f prerelease="$PRERELEASE"

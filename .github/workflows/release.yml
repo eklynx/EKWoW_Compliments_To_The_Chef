@@ -1,0 +1,77 @@
+# Spec: docs/SPEC-release-automation.md (REQ-REL-*). Logic lives in scripts/, keep this file thin.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version component to increment in the .toc"
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      prerelease:
+        description: "Mark the GitHub release as a pre-release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      ADDON: EKWoW_Compliments_To_The_Chef
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          # package.sh does `cd ..` and zips "<folder>/*", so the folder name must match the addon name.
+          path: ${{ env.ADDON }}
+
+      - name: Bump version in .toc
+        id: bump
+        working-directory: ${{ env.ADDON }}
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          version="$(bash scripts/bump-version.sh "$BUMP")"
+          if git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
+            echo "::error::Tag $version already exists"; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Commit version bump to main
+        working-directory: ${{ env.ADDON }}
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- ./*.toc
+          git commit -m "Release $VERSION"
+          git push origin HEAD:main
+
+      - name: Package
+        working-directory: ${{ env.ADDON }}
+        run: sh package.sh
+
+      - name: Create GitHub release
+        working-directory: ${{ env.ADDON }}
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          flags=()
+          [ "$PRERELEASE" = "true" ] && flags+=(--prerelease)
+          gh release create "$VERSION" "$ADDON.zip" \
+            --target "$(git rev-parse HEAD)" \
+            --title "$VERSION" \
+            --generate-notes \
+            "${flags[@]}"
